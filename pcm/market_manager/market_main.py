@@ -1,4 +1,5 @@
 import os
+from wsgiref import types
 import pandas as pd
 from pyomo.environ import *
 from datetime import datetime
@@ -75,6 +76,51 @@ class MarketSimulator:
             pyomo_md = self.egret_uc_model_generator(egret_md, PTDF_matrix_dict = self.PTDF_holder, relaxed=model_relaxed)
         else:
             pyomo_md = self.egret_uc_model_generator(egret_md, relaxed=model_relaxed)
+        
+        solver_name = self.data_obj.config["solver"]  
+        def patch_egret_solverfactory_for_appsi_highs():
+            import egret.common.solver_interface as egret_si
+
+            original_solver_factory = egret_si.po.SolverFactory
+
+            def patched_solver_factory(solver_name, *args, **kwargs):
+                solver = original_solver_factory(solver_name, *args, **kwargs)
+
+                if solver_name == "appsi_highs":
+                    try:
+                        solver.name = "appsi_highs"
+                    except Exception:
+                        try:
+                            type(solver).name = "appsi_highs"
+                        except Exception:
+                            pass
+                def reset(self):
+                    # No-op reset for appsi_highs LegacySolver
+                    return None
+                import types
+                solver.reset = types.MethodType(reset, solver)
+                return solver
+                
+            egret_si.po.SolverFactory = patched_solver_factory
+
+        if solver_name == "appsi_highs":
+            patch_egret_solverfactory_for_appsi_highs()
+
+            solver_arg = "appsi_highs"
+
+            solver_options = {
+                "mip_rel_gap": self.data_obj.config.get("mipgap", 0.001)
+            }
+
+            # Important: pass None here because HiGHS options are handled through solver_options
+            mipgap_arg = None
+            timelimit_arg = None
+
+        else:
+            solver_arg = solver_name
+            solver_options = None
+            mipgap_arg = self.data_obj.config.get("mipgap", 0.001)
+            timelimit_arg = None
 
         solver_name = self.data_obj.config["solver"]  
         def patch_egret_solverfactory_for_appsi_highs():
@@ -267,9 +313,9 @@ class MarketSimulator:
             self.utils.populate_initial_status(initializer_model, md_DA, self.data_obj.config.get("RT_resolution", 60))
         self.utils.fix_penalties_egret(md_DA, md_DA.data["system"], 1000)
         pyomo_DA_sol, md_DA_sol = self.uc_solver(md_DA, return_pyomo_result=True, tee = False)
-
-        # if day == 0:
-        #     self.PTDF_holder = pyomo_DA_sol._PTDFs
+        #Record the PTDFs for future use if not already stored and no outages are present
+        if not self.PTDF_holder and not self.outage_flag:
+            self.PTDF_holder = pyomo_DA_sol._PTDFs
         # Pricing and cost evaluation
         pricing_model = md_DA_sol.clone()
         if self.solve_pricing_problem:
