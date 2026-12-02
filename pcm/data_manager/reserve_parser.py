@@ -74,6 +74,9 @@ class ReserveParser:
 
         # RT reserves
         if not simulate_DA_only:
+            if df_RT is None:
+                raise ValueError("RT_reserves_fixed_percentage.csv must be present in the data\\reserves folder.")
+
             self._parse_reserves(df_RT, total_demand, RT_load_dict, self.RT_system_reserve, self.RT_area_reserve, system_areas, time_settings, "RT")
 
             df_res_deployed = self.data_df.get("reserve_deployment")
