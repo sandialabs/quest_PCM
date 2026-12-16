@@ -102,18 +102,22 @@ class ResultPlotter:
             "Storage Cost": "lightgreen",
             #storage variables 
             'P_discharge': "#FF8800",   # Orange-Red
-            'P_RegUP':     "#CF9952",   # Bright Yellow
-            'P_SP':        "#AFDA14",   # Strong Blue
-            'P_NSP':       "#A1F3C3",   # Pink/Magenta
-            'P_SUPP':      "#A6E8F8",   # Green
-            'P_charge':    "#722585",   # Sky Blue
-            'P_RegDOWN':   "#E9A2D7",   # Deep Teal
+            'P_RegUP':     "#CF9952",   # Brown/Gold
+            'P_SP':        "#AFDA14",   # Lime
+            'P_NSP':       "#A1F3C3",   # Mint
+            'P_SUPP':      "#A6E8F8",   # Light Cyan
+            'P_charge':    "#722585",   # Purple
+            'P_RegDOWN':   "#E9A2D7",   # Pink
+            'P_FlexUP':      "#FDD0A2",   # Pale peach
+            'P_FlexDOWN':  "#FADADD",   # Soft lavender
             'Energy revenue': "#FF8800", 
             'RegUp revenue': "#CF9952",   
             'RegDown revenue': "#AFDA14",
             'SP revenue': "#A6E8F8",
             'NSP revenue': "#722585",
             'SUPP revenue': "#E9A2D7",
+            'FlexUp revenue': "#FDD0A2",
+            'FlexDown revenue': "#FADADD",
             'Operational Cost': "#1F77B4"
         }
 
@@ -367,16 +371,18 @@ class ResultPlotter:
         storage_sp = self.extract_records(input_dict, 'P_SP', 'spinning_reserve_supplied')
         storage_nsp = self.extract_records(input_dict, 'P_NSP', 'non_spinning_reserve_supplied')
         storage_supp = self.extract_records(input_dict, 'P_SUPP', 'supplemental_reserve_supplied')
-
+        storage_flexup = self.extract_records(input_dict, 'P_FlexUP', 'flexible_ramp_up_supplied')
+        storage_flexdown = self.extract_records(input_dict, 'P_FlexDOWN', 'flexible_ramp_down_supplied')
+        storage_flexdown = [{k: [-x for x in v] if isinstance(v, list) and None not in v else v for k, v in d.items()} for d in storage_flexdown]
         storage_dispatch = pd.DataFrame(storage_discharge_power + storage_charge_power + 
                                         storage_regup + storage_regdown + storage_sp + 
-                                        storage_nsp + storage_supp)
+                                        storage_nsp + storage_supp + storage_flexup + storage_flexdown)
         
         storage_dispatch = storage_dispatch[storage_dispatch['values'].apply(lambda x: None not in x)]
         storage_dispatch = storage_dispatch.groupby('type')['values'].agg(lambda x: np.sum(x.tolist(), axis=0).tolist())
         storage_dispatch = pd.DataFrame(storage_dispatch.tolist(), index=storage_dispatch.index).T
         
-        desired_order = ['P_discharge', 'P_RegUP', 'P_SP', 'P_NSP', 'P_SUPP', 'P_charge', 'P_RegDOWN']
+        desired_order = ['P_discharge', 'P_RegUP', 'P_SP', 'P_NSP', 'P_SUPP', 'P_FlexUP', 'P_charge', 'P_RegDOWN', 'P_FlexDOWN']
         storage_dispatch = storage_dispatch[[col for col in desired_order if col in storage_dispatch.columns]]
         
         plt_color_dict = {c: self.plot_colors[c] for c in storage_dispatch.columns}
@@ -399,15 +405,17 @@ class ResultPlotter:
         storage_sp_revenue = self.extract_records(input_dict, 'SP revenue', 'spinning_reserve_revenue')
         storage_nsp_revenue = self.extract_records(input_dict, 'NSP revenue', 'non_spinning_reserve_revenue')
         storage_supp_revenue = self.extract_records(input_dict, 'SUPP revenue', 'supplemental_reserve_revenue')
-        
+        storage_flexup_revenue = self.extract_records(input_dict, 'FlexUp revenue', 'flexible_ramp_up_revenue')
+        storage_flexdown_revenue = self.extract_records(input_dict, 'FlexDown revenue', 'flexible_ramp_down_revenue')
         storage_revenue = pd.DataFrame(storage_energy_revenue + storage_regup_revenue + storage_regdown_revenue + storage_sp_revenue + 
-                                        storage_nsp_revenue + storage_supp_revenue)
+                                        storage_nsp_revenue + storage_supp_revenue + storage_flexup_revenue + storage_flexdown_revenue)
         
         storage_revenue = storage_revenue[storage_revenue['values'].apply(lambda x: None not in x)]
         storage_revenue = storage_revenue.groupby('type')['values'].agg(lambda x: np.sum(x.tolist(), axis=0).tolist())
         storage_revenue = pd.DataFrame(storage_revenue.tolist(), index=storage_revenue.index).T
         
-        desired_order = ['Energy revenue', 'RegUp revenue', 'RegDown revenue', 'SP revenue', 'NSP revenue', 'SUPP revenue']
+        desired_order = ['Energy revenue', 'RegUp revenue', 'RegDown revenue', 'SP revenue', 'NSP revenue', 
+                         'SUPP revenue', 'FlexUp revenue', 'FlexDown Revenue']
         storage_revenue = storage_revenue[[col for col in desired_order if col in storage_revenue.columns]]
         
         plt_color_dict = {c: self.plot_colors[c] for c in storage_revenue.columns}

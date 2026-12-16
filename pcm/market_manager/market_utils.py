@@ -37,7 +37,7 @@ def build_time_sets(total_days, DA_lookahead_hours, RT_resolution = None, RT_loo
         # RT: Each day starts at sub-hourly index 1, includes all RT periods plus lookahead
         if RT_resolution is not None:
             RT_start = day * 24 * 60/(RT_resolution) + 1
-            RT_end = RT_start + (24) * 60/(RT_resolution) + 1
+            RT_end = RT_start + (24) * 60/(RT_resolution) + RT_lookahead_periods
             RT_time_sets[day] = list(range(int(RT_start), int(RT_end)))
     return DA_time_sets, RT_time_sets
 
@@ -83,58 +83,32 @@ def fix_all_binaries(source_model, target_model, data_resolution_minutes, pricin
         target_model.elements(element_type='storage')
     ):
         # Expand input/output binary variables to match target resolution
-        hourly_input_binvars = source_storage_dict["binvar_input"]["values"]
-        hourly_output_binvars = source_storage_dict["binvar_output"]["values"]
-        target_storage_dict["ESSFixedInput"] = {
-            "data_type": "time_series",
-            "values": [v for v in hourly_input_binvars for _ in range(data_per_hour)]
-        }
-        target_storage_dict["ESSFixedOutput"] = {
-            "data_type": "time_series",
-            "values": [v for v in hourly_output_binvars for _ in range(data_per_hour)]
-        }
-        # For BESS and PHS, also fix ancillary service binary variables
-        if target_storage_dict["storage_type"] in {"BESS", "PHS"}:
-            for key in ["Reg", "SP", "NSP", "SUPP"]:
-                hourly_AS_binvars = source_storage_dict[f"binvar_{key}"]["values"]
-                target_storage_dict[f"ESSFixed{key}"] = {
-                    "data_type": "time_series",
-                    "values": [v for v in hourly_AS_binvars for _ in range(data_per_hour)]
-                }
-            # For PHS, fix additional mode/start binary variables
-            if target_storage_dict["storage_type"] == "PHS":
-                hourly_HSCmode_binvars = source_storage_dict["PHSConventionalMode"]["values"]
-                target_storage_dict["PHSFixedConventionalMode"] = {
-                    "data_type": "time_series",
-                    "values": [v for v in hourly_HSCmode_binvars for _ in range(data_per_hour)]
-                }
-                phs_keys = [
-                    ("PHSFixedGenMode", "Unit_GenMode"),
-                    ("PHSFixedPumpMode", "Unit_PumpMode"),
-                    ("PHSFixedGenStart", "Unit_GenStart"),
-                    ("PHSFixedPumpStart", "Unit_PumpStart")
-                ]
-                for new_key, old_key in phs_keys:
-                    target_storage_dict[new_key] = {}
-                    for unit_key, unit_dict in source_storage_dict[old_key].items():
-                        hourly_vals = unit_dict["values"]
-                        if "Start" in new_key:
-                            # For Start variables: [1,0,0,0,...] or [0,0,0,...]
-                            expanded = [
-                                1 if v == 1 and i == 0 else 0
-                                for v in hourly_vals
-                                for i in range(data_per_hour)
-                            ]
-                        else:
-                            # For Mode variables: repeat full-hour value
-                            expanded = [
-                                v for v in hourly_vals for _ in range(data_per_hour)
-                            ]
-                        target_storage_dict[new_key][unit_key] = {
-                            "data_type": "time_series",
-                            "values": expanded
-                        }
-
+        target_storage_dict["FixedStorageChargeMode"] = {}
+        for unit_key, unit_dict in source_storage_dict["Unit_ChargeMode"].items():
+            u = unit_key[1]
+            hourly_vals = unit_dict["values"]
+            target_storage_dict["FixedStorageChargeMode"][u] = {
+                "data_type": "time_series",
+                "values": [
+                    int(round(v))
+                    for v in hourly_vals
+                    for _ in range(data_per_hour)
+                ],
+            }
+        target_storage_dict["FixedStorageDischargeMode"] = {}
+        for unit_key, unit_dict in source_storage_dict["Unit_DischargeMode"].items():
+            u = unit_key[1]
+            hourly_vals = unit_dict["values"]
+            target_storage_dict["FixedStorageDischargeMode"][u] = {
+                "data_type": "time_series",
+                "values": [
+                    int(round(v))
+                    for v in hourly_vals
+                    for _ in range(data_per_hour)
+                ],
+            }
+      
+        
     # # If pricing problem is CHP, skip generator binaries. Not available for now
     # if pricing_problem == 'CHP':
     #     return
@@ -238,7 +212,7 @@ def populate_initial_status(source_model, target_model, timestep_minutes):
         return status
 
     # Update generator initial status and output
-    for (_, source_gen_dict), (_, target_gen_dict) in zip(
+    for (_, source_gen_dict), (target_gen_name, target_gen_dict) in zip(
         source_model.elements(element_type='generator', generator_type='thermal'),
         target_model.elements(element_type='generator', generator_type='thermal')
     ):
@@ -250,6 +224,25 @@ def populate_initial_status(source_model, target_model, timestep_minutes):
         current_generation = source_gen_dict['pg']["values"][-1]
         target_gen_dict["initial_p_output"] = current_generation
 
+        # Next, we test if the generator has sufficient ramp-down capacity to shut down from 
+        # the initial status. If not, the shutdown_capacity is increased to that value
+        fixed = target_gen_dict.get("fixed_commitment", None)
+        if fixed is None or "values" not in fixed:
+            continue
+        fixed_vals = fixed["values"]
+        first_off_idx = None
+        for i, val in enumerate(fixed_vals):
+            if int(round(val)) == 0:
+                first_off_idx = i
+                break
+        if first_off_idx is None:
+            continue
+        ramp_down_per_period = target_gen_dict["ramp_down_60min"]/60 * timestep_minutes
+        required_shutdown_capacity = current_generation - ramp_down_per_period * first_off_idx
+        if required_shutdown_capacity > target_gen_dict["shutdown_capacity"]:
+            target_gen_dict["shutdown_capacity"] = required_shutdown_capacity
+            print(f"WARNING: At this period, generator {target_gen_name} has insufficient ramping to shut-off, increasing shutdown capacity to {required_shutdown_capacity} to prevent infeasibility")
+
     # Update storage initial state of charge and (for PHS) mode
     for (source_storage_name, source_storage_dict), (_, target_storage_dict) in zip(
         source_model.elements(element_type='storage'),
@@ -257,16 +250,29 @@ def populate_initial_status(source_model, target_model, timestep_minutes):
     ):
         current_storage_soc = source_storage_dict['state_of_charge']["values"][-1]
         target_storage_dict['initial_state_of_charge'] = soc_limit_validator(current_storage_soc)
-        if source_storage_dict["storage_type"] == "BESS":
-            target_storage_dict['initial_pmax'] = source_storage_dict['ess_pmax']["values"][-1]
-        if source_storage_dict["storage_type"] == "PHS":
-            target_storage_dict["initial_gen_mode"] = {}
-            target_storage_dict["initial_pump_mode"] = {}
-            for unit_num in range(source_storage_dict["num_units"]):
-                current_gen_mode = source_storage_dict["Unit_GenMode"][source_storage_name, unit_num]["values"][-1]
-                current_pump_mode = source_storage_dict["Unit_PumpMode"][source_storage_name, unit_num]["values"][-1]
-                target_storage_dict["initial_gen_mode"][source_storage_name, unit_num] = current_gen_mode
-                target_storage_dict["initial_pump_mode"][source_storage_name, unit_num] = current_pump_mode
+        
+        # Unified unit-level initial conditions
+        target_storage_dict["initial_charge_mode"] = {}
+        target_storage_dict["initial_discharge_mode"] = {}
+        target_storage_dict["initial_charge_mw"] = {}
+        target_storage_dict["initial_discharge_mw"] = {}
+
+        num_units = int(source_storage_dict.get("num_units", target_storage_dict.get("num_units", 1)))
+
+        for unit_num in range(num_units):
+            unit_key = (source_storage_name, unit_num)
+
+            current_charge_mode = source_storage_dict["Unit_ChargeMode"][unit_key]["values"][-1]
+            current_discharge_mode = source_storage_dict["Unit_DischargeMode"][unit_key]["values"][-1]
+
+            current_charge_mw = source_storage_dict["Unit_PowerCharge"][unit_key]["values"][-1]
+            current_discharge_mw = source_storage_dict["Unit_PowerDischarge"][unit_key]["values"][-1]
+
+            target_storage_dict["initial_charge_mode"][unit_num] = int(round(current_charge_mode))
+            target_storage_dict["initial_discharge_mode"][unit_num] = int(round(current_discharge_mode))
+
+            target_storage_dict["initial_charge_mw"][unit_num] = current_charge_mw
+            target_storage_dict["initial_discharge_mw"][unit_num] = current_discharge_mw
 
 def evaluate_system_costs_revenue(md_sol, md_DA_sol, evaluate_revenue=False, mode="single_period"):
     """
@@ -419,8 +425,6 @@ def evaluate_system_costs_revenue(md_sol, md_DA_sol, evaluate_revenue=False, mod
 
         RT_storage_dict["energy_revenue"] = _time_series_dict(energy_revenues)
 
-        sto_upward = ["regulation_up", "spinning_reserve", "non_spinning_reserve", "supplemental_reserve"]
-        sto_downward = ["regulation_down"]
         _get_reserves_revenue(
             RT_lmp_series,
             DA_storage_dict, RT_storage_dict,
@@ -428,7 +432,7 @@ def evaluate_system_costs_revenue(md_sol, md_DA_sol, evaluate_revenue=False, mod
             DA_area_dict, RT_area_dict,
             time_indices,
             rt_resolution,
-            sto_upward, sto_downward
+            upward_reserves, downward_reserves
         )
 
     return commitment_costs, production_costs + storage_costs
@@ -445,77 +449,56 @@ def evaluate_RT_resolution_SoC(pyomo_uc_model, ed_model):
         None. Updates ed_model storage elements in-place with RT_SoC_requirement.
     """
     m = pyomo_uc_model
+
     timekey_length = len(ed_model.data["system"]["time_keys"])
     RT_timekeys = list(range(1, timekey_length + 1))
     RT_resolution = ed_model.data["system"]["time_period_length_minutes"]
 
-    for s, storage_dict in ed_model.elements(element_type='storage'):
-        initial_soc = storage_dict['initial_state_of_charge']
+    source_period_minutes = 60.0 * value(m.TimePeriodLengthHours)
+
+    for s, storage_dict in ed_model.elements(element_type="storage"):
+
         SoC_Storage = _preallocated_list(RT_timekeys)
 
         for current_timekey in RT_timekeys:
-            t = (current_timekey * RT_resolution - 1) // 60 + 1  # Corresponding hour of the current time period
-            period = current_timekey * RT_resolution / 5
-            RT_period_hours = (period % 12) * 5 / 60 if period % 12 != 0 else 1
 
-            # Calculate SoC for each storage type
-            if storage_dict["storage_type"] == "Generic":
-                if t == 1:
-                    SoC_Storage[current_timekey-1] = value(m.StorageSocOnT0[s]) + \
-                        (-value(m.PowerDischargeGESS[s, t]) / value(m.OutputEfficiencyEnergy[s]) +
-                         value(m.PowerChargeGESS[s, t]) * value(m.InputEfficiencyEnergy[s])) * \
-                        RT_period_hours / value(m.MaximumEnergyStorage[s])
-                else:
-                    SoC_Storage[current_timekey-1] = value(m.SocStorage[s, t-1]) * value(m.ScaledRetentionRate[s]) + \
-                        (-value(m.PowerDischargeGESS[s, t]) / value(m.OutputEfficiencyEnergy[s]) +
-                         value(m.PowerChargeGESS[s, t]) * value(m.InputEfficiencyEnergy[s])) * \
-                        RT_period_hours / value(m.MaximumEnergyStorage[s])
+            elapsed_total_minutes = current_timekey * RT_resolution
 
-            elif storage_dict["storage_type"] == "BESS":
-                if t == 1:
-                    SoC_Storage[current_timekey-1] = value(m.StorageSocOnT0[s]) + \
-                        (-value(m.PowerDischargeBESS[s, t]) +
-                         value(m.PowerChargeBESS[s, t]) * value(m.ConversionEfficiency[s]) +
-                         value(m.RegDOWN_efficiency[t]) * value(m.ConversionEfficiency[s]) * value(m.BESS_RegDOWN[s, t]) -
-                         value(m.RegUP_efficiency[t]) * value(m.BESS_RegUP[s, t])) * \
-                        RT_period_hours / value(m.MaximumEnergyStorage[s])
-                else:
-                    SoC_Storage[current_timekey-1] = value(m.SocStorage[s, t-1]) * value(m.ScaledRetentionRate[s]) + \
-                        (-value(m.PowerDischargeBESS[s, t]) +
-                         value(m.PowerChargeBESS[s, t]) * value(m.ConversionEfficiency[s]) +
-                         value(m.RegDOWN_efficiency[t]) * value(m.ConversionEfficiency[s]) * value(m.BESS_RegDOWN[s, t]) -
-                         value(m.RegUP_efficiency[t]) * value(m.BESS_RegUP[s, t])) * \
-                        RT_period_hours / value(m.MaximumEnergyStorage[s])
+            # Source DA/UC period corresponding to this RT time
+            t = int((elapsed_total_minutes - 1) // source_period_minutes) + 1
 
-            elif storage_dict["storage_type"] == "PHS":
-                if t == 1:
-                    SoC_Storage[current_timekey-1] = value(m.StorageSocOnT0[s]) + \
-                        (-value(m.PHS_TotalDischargeFlow[s, t]) / value(m.PHS_GeneratorEfficiency[s]) +
-                         value(m.PHS_TotalChargeFlow[s, t]) * value(m.PHS_PumpEfficiency[s]) +
-                         value(m.RegDOWN_efficiency[t]) * value(m.PHS_TotalRegDOWN[s, t]) *
-                         value(m.PHS_PumpEfficiency[s]) / value(m.PHS_conversion_coefficient[s]) -
-                         value(m.RegUP_efficiency[t]) * value(m.PHS_TotalRegUP[s, t]) /
-                         (value(m.PHS_GeneratorEfficiency[s]) * value(m.PHS_conversion_coefficient[s]))) * \
-                        RT_period_hours / value(m.PHS_UpperReservoirMaxLevel[s])
-                else:
-                    SoC_Storage[current_timekey-1] = value(m.SocStorage[s, t-1]) + \
-                        (-value(m.PHS_TotalDischargeFlow[s, t]) / value(m.PHS_GeneratorEfficiency[s]) +
-                         value(m.PHS_TotalChargeFlow[s, t]) * value(m.PHS_PumpEfficiency[s]) +
-                         value(m.RegDOWN_efficiency[t]) * value(m.PHS_TotalRegDOWN[s, t]) *
-                         value(m.PHS_PumpEfficiency[s]) / value(m.PHS_conversion_coefficient[s]) -
-                         value(m.RegUP_efficiency[t]) * value(m.PHS_TotalRegUP[s, t]) /
-                         (value(m.PHS_GeneratorEfficiency[s]) * value(m.PHS_conversion_coefficient[s]))) * \
-                        RT_period_hours / value(m.PHS_UpperReservoirMaxLevel[s])
+            # Elapsed time inside the source period
+            elapsed_in_source_minutes = elapsed_total_minutes - (t - 1) * source_period_minutes
 
-        # Validate and assign SoC time series
+            RT_period_hours = elapsed_in_source_minutes / 60.0
+
+            net_power_into_storage = 0.0
+
+            for u in m.UnitsOfStorage[s]:
+
+                net_power_into_storage += value(m.PowerCharge[s, u, t]) * value(m.ChargeEfficiency[s, u])
+                net_power_into_storage -= value(m.PowerDischarge[s, u, t]) / value(m.DischargeEfficiency[s, u])
+
+                if hasattr(m, "StorageReserve"):
+                    for a in m.DownwardAncillaryServices:
+                        if (s, u, a) in m.StorageReserveIndex:
+                            net_power_into_storage += (value(m.ReserveDeploymentFactor[a, t])
+                                * value(m.StorageReserve[s, u, a, t]) * value(m.ChargeEfficiency[s, u]))
+
+                    for a in m.UpwardAncillaryServices:
+                        if (s, u, a) in m.StorageReserveIndex:
+                            net_power_into_storage -= (value(m.ReserveDeploymentFactor[a, t])
+                                * value(m.StorageReserve[s, u, a, t]) / value(m.DischargeEfficiency[s, u]))
+
+            if t == m.InitialTime:
+                base_soc = value(m.InitialSocStorage[s])
+            else:
+                base_soc = (value(m.SocStorage[s, t - 1]) * value(m.RetentionRate[s]))
+
+            SoC_Storage[current_timekey - 1] = base_soc + net_power_into_storage * RT_period_hours / value(m.EnergyCapacity[s])
+            
         SoC_Storage_validated = soc_limit_validator(SoC_Storage)
         storage_dict["RT_SoC_requirement"] = _time_series_dict(SoC_Storage_validated)
-
-def relax_PHS_binaries(model):
-    
-    for (_, storage_dict) in model.elements(element_type='storage'):
-        if storage_dict["storage_type"] == "PHS":
-            storage_dict["relax_PHS_vars"] = True
 
 def convert_to_copper_sheet(uc_model):
     """
@@ -876,3 +859,557 @@ def evaluate_degradation(reference_model, RT_results, scope = "DA"):
                         da_deg_list.append(storage_dict['energy_capacity'] * (1- deg_obj.L))
                 if scope == "DA":
                     storage_md[f"capacity_after_degradation_{chemistry_option}"] = _time_series_dict(da_deg_list)
+
+def dispatch_storage_schedule_netload_pyomo(
+    data,
+    start_hour,
+    horizon_hours=None,
+    storage_ids=None,
+    initial_soc=None,
+    terminal_soc="initial",
+    solver_name="cplex",
+    solver_options=None,
+    write_to_data=True,
+    enforce_thermal_pmin=False,
+    load_shed_penalty=10000.0,
+    renewable_curtailment_penalty=1.0,
+    cycling_penalty=1e-4,
+    total_periods=None,
+):
+    """
+    Solve a cheap deterministic net-load-based storage scheduling LP.
+
+    This is a copperplate formulation. It ignores the network and uses one
+    system-wide power balance:
+
+        sum_g pg[g,t]
+        + sum_s discharge[s,t]
+        - sum_s charge[s,t]
+        + shed[t]
+        - curt[t]
+        == total_load[t] - total_renewable_availability[t]
+
+    It writes the resulting storage SOC schedule into:
+
+        data["elements"]["storage"][sid]["state_of_charge"]["values"]
+
+    Parameters
+    ----------
+    data : dict
+        Model data dictionary.
+    start_hour : int
+        1-based starting hour.
+    horizon_hours : int or None
+        Optimization horizon. If None, uses total_periods.
+    storage_ids : list[str] or None
+        Storage devices to schedule. If None, all in-service storage devices.
+    initial_soc : float, dict, or None
+        Initial SOC fraction. If None, uses previous state_of_charge value if
+        available, else initial_state_of_charge, else 0.5.
+    terminal_soc : "initial", float, dict, or None
+        Terminal SOC target. If "initial", final SOC equals initial SOC.
+    solver_name : str
+        Pyomo solver name.
+    solver_options : dict or None
+        Solver options.
+    write_to_data : bool
+        If True, write SOC results into data.
+    enforce_thermal_pmin : bool
+        If True, thermal generators have lower bound p_min. If False, lower
+        bound is zero.
+    load_shed_penalty : float
+        Penalty for unmet load.
+    renewable_curtailment_penalty : float
+        Penalty for curtailing renewable availability.
+    cycling_penalty : float
+        Small penalty on storage charge/discharge.
+    total_periods : int or None
+        Total time-series length. If None, inferred from data.
+
+    Returns
+    -------
+    dict
+        Mapping storage id -> optimized SOC list over the horizon.
+    """
+
+    import pyomo.environ as pyo
+
+    elements = data.get("elements", {})
+
+    gen_elements = elements.get("generator", {})
+    load_elements = elements.get("load", {})
+    storage_elements = elements.get("storage", {})
+
+    # ------------------------------------------------------------
+    # Helper functions
+    # ------------------------------------------------------------
+    def is_ts(obj):
+        return (
+            isinstance(obj, dict)
+            and obj.get("data_type") == "time_series"
+            and isinstance(obj.get("values"), list)
+        )
+
+    def infer_total_periods():
+        system = data.get("system", {})
+
+        for key in ["time_periods", "num_time_periods", "n_time_periods"]:
+            if key in system:
+                return int(system[key])
+
+        for element_group in elements.values():
+            if not isinstance(element_group, dict):
+                continue
+
+            for _, element_data in element_group.items():
+                if not isinstance(element_data, dict):
+                    continue
+
+                for _, val in element_data.items():
+                    if is_ts(val):
+                        return len(val["values"])
+
+        raise ValueError(
+            "Could not infer total_periods. Pass total_periods explicitly "
+            "or include data['system']['time_periods']."
+        )
+
+    def value_at(obj, full_idx):
+        if is_ts(obj):
+            vals = obj["values"]
+            val = vals[full_idx % len(vals)]
+            if val is None:
+                raise ValueError(
+                    f"Encountered None in time series at index {full_idx % len(vals)}."
+                )
+            return float(val)
+
+        if obj is None:
+            return 0.0
+
+        return float(obj)
+
+    def get_time_step_hours():
+        system = data.get("system", {})
+        if "time_period_length_minutes" in system:
+            return float(system["time_period_length_minutes"]) / 60.0
+        if "time_period_length_hours" in system:
+            return float(system["time_period_length_hours"])
+        return 1.0
+
+    def get_gen_cost(g):
+        """
+        Crude linear marginal cost.
+
+        If p_fuel is a fuel_curve, use secant heat-rate slope times fuel_cost.
+        Otherwise use fuel_cost directly.
+        """
+        gd = gen_elements[g]
+        fuel_cost = float(gd.get("fuel_cost", 1.0))
+
+        pf = gd.get("p_fuel")
+
+        if is_ts(pf):
+            return fuel_cost
+
+        if isinstance(pf, dict) and pf.get("data_type") == "fuel_curve":
+            vals = pf.get("values", [])
+            if len(vals) >= 2:
+                p1, h1 = vals[0]
+                p2, h2 = vals[-1]
+
+                p1 = float(p1)
+                h1 = float(h1)
+                p2 = float(p2)
+                h2 = float(h2)
+
+                if abs(p2 - p1) > 1e-9:
+                    heat_slope = (h2 - h1) / (p2 - p1)
+                    return fuel_cost * heat_slope
+
+        return fuel_cost
+
+    def get_initial_soc_from_data(sid, default_value):
+        sd = storage_elements[sid]
+        soc_obj = sd.get("state_of_charge", None)
+
+        if is_ts(soc_obj):
+            vals = soc_obj.get("values", [])
+            if len(vals) > 0:
+                prev_idx = (start_idx - 1) % len(vals)
+                val = vals[prev_idx]
+                if val is not None:
+                    try:
+                        return float(val)
+                    except Exception:
+                        pass
+
+        return float(default_value)
+
+    # ------------------------------------------------------------
+    # Time handling
+    # ------------------------------------------------------------
+    if total_periods is None:
+        total_periods = infer_total_periods()
+    else:
+        total_periods = int(total_periods)
+
+    if horizon_hours is None:
+        horizon_hours = total_periods
+    else:
+        horizon_hours = int(horizon_hours)
+
+    start_idx = int(start_hour) - 1
+    if start_idx < 0 or start_idx >= total_periods:
+        raise ValueError(f"start_hour must be between 1 and {total_periods}.")
+
+    Tset = list(range(horizon_hours))
+    dt = get_time_step_hours()
+
+    # ------------------------------------------------------------
+    # Classify generators
+    # ------------------------------------------------------------
+    thermal_gens = []
+    renewable_gens = []
+
+    for g, gd in gen_elements.items():
+        if not gd.get("in_service", True):
+            continue
+
+        g = str(g)
+
+        gtype = str(gd.get("generator_type", "")).lower()
+        fuel = str(gd.get("fuel", "")).lower()
+        category = str(gd.get("category", "")).lower()
+
+        is_renewable = gtype == "renewable"
+        is_solar_or_wind = (
+            "solar" in fuel
+            or "solar" in category
+            or "pv" in category
+            or "wind" in fuel
+            or "wind" in category
+        )
+
+        if is_renewable or is_solar_or_wind:
+            renewable_gens.append(g)
+        elif gtype == "thermal":
+            thermal_gens.append(g)
+
+    # ------------------------------------------------------------
+    # Storage set
+    # ------------------------------------------------------------
+    if storage_ids is None:
+        storage_ids = [
+            str(s)
+            for s, sd in storage_elements.items()
+            if sd.get("in_service", True)
+        ]
+    else:
+        storage_ids = [str(s) for s in storage_ids]
+
+    if len(storage_ids) == 0:
+        raise ValueError("No storage devices selected.")
+
+    # ------------------------------------------------------------
+    # Build aggregate load and renewable availability
+    # ------------------------------------------------------------
+    total_load = {}
+    total_renewable_avail = {}
+    net_load = {}
+
+    for t in Tset:
+        full_idx = (start_idx + t) % total_periods
+
+        total_load[t] = 0.0
+        for l, ld in load_elements.items():
+            if not ld.get("in_service", True):
+                continue
+            total_load[t] += value_at(ld.get("p_load", 0.0), full_idx)
+
+        total_renewable_avail[t] = 0.0
+        for r in renewable_gens:
+            gd = gen_elements[r]
+            total_renewable_avail[t] += value_at(gd.get("p_max", 0.0), full_idx)
+
+        net_load[t] = total_load[t] - total_renewable_avail[t]
+
+    # ------------------------------------------------------------
+    # Thermal generator parameters
+    # ------------------------------------------------------------
+    gen_pmin = {}
+    gen_pmax = {}
+    gen_cost = {}
+
+    for g in thermal_gens:
+        gd = gen_elements[g]
+        gen_cost[g] = get_gen_cost(g)
+
+        for t in Tset:
+            full_idx = (start_idx + t) % total_periods
+
+            if enforce_thermal_pmin:
+                gen_pmin[g, t] = value_at(gd.get("p_min", 0.0), full_idx)
+            else:
+                gen_pmin[g, t] = 0.0
+
+            gen_pmax[g, t] = value_at(gd.get("p_max", 0.0), full_idx)
+
+    # ------------------------------------------------------------
+    # Storage parameters
+    # ------------------------------------------------------------
+    e_cap = {}
+    p_charge_max = {}
+    p_discharge_max = {}
+    eta_charge = {}
+    eta_discharge = {}
+    soc_min = {}
+    soc_max = {}
+    soc_initial = {}
+    soc_terminal = {}
+
+    for sid in storage_ids:
+        sd = storage_elements[sid]
+
+        e_cap[sid] = float(sd["rated_energy_capacity"])
+        p_charge_max[sid] = float(sd.get("max_charge_rate", 0.0))
+        p_discharge_max[sid] = float(sd.get("max_discharge_rate", 0.0))
+        eta_charge[sid] = float(sd.get("charge_efficiency", 1.0))
+        eta_discharge[sid] = float(sd.get("discharge_efficiency", 1.0))
+        soc_min[sid] = float(sd.get("minimum_state_of_charge", 0.0))
+        soc_max[sid] = float(sd.get("maximum_state_of_charge", 1.0))
+
+        if e_cap[sid] <= 0.0:
+            raise ValueError(f"Storage device {sid} has nonpositive energy_capacity.")
+
+        if initial_soc is None:
+            default_soc = float(sd.get("initial_state_of_charge", 0.5))
+            soc_initial[sid] = get_initial_soc_from_data(sid, default_soc)
+        elif isinstance(initial_soc, dict):
+            soc_initial[sid] = float(initial_soc[sid])
+        else:
+            soc_initial[sid] = float(initial_soc)
+
+        if terminal_soc == "initial":
+            soc_terminal[sid] = soc_initial[sid]
+        elif terminal_soc is None:
+            soc_terminal[sid] = None
+        elif isinstance(terminal_soc, dict):
+            soc_terminal[sid] = float(terminal_soc[sid])
+        else:
+            soc_terminal[sid] = float(terminal_soc)
+
+    # ------------------------------------------------------------
+    # Build Pyomo model
+    # ------------------------------------------------------------
+    m = pyo.ConcreteModel()
+
+    m.T = pyo.Set(initialize=Tset, ordered=True)
+    m.G = pyo.Set(initialize=thermal_gens, ordered=True)
+    m.S = pyo.Set(initialize=storage_ids, ordered=True)
+
+    # Storage variables
+    m.soc = pyo.Var(
+        m.S,
+        m.T,
+        bounds=lambda m, s, t: (soc_min[s], soc_max[s]),
+    )
+
+    m.charge = pyo.Var(
+        m.S,
+        m.T,
+        bounds=lambda m, s, t: (0.0, p_charge_max[s]),
+    )
+
+    m.discharge = pyo.Var(
+        m.S,
+        m.T,
+        bounds=lambda m, s, t: (0.0, p_discharge_max[s]),
+    )
+
+    # Thermal dispatch
+    m.pg = pyo.Var(
+        m.G,
+        m.T,
+        bounds=lambda m, g, t: (gen_pmin[g, t], gen_pmax[g, t]),
+    )
+
+    # System-level slack variables
+    m.shed = pyo.Var(
+        m.T,
+        within=pyo.NonNegativeReals,
+    )
+
+    m.curt = pyo.Var(
+        m.T,
+        within=pyo.NonNegativeReals,
+    )
+
+    # ------------------------------------------------------------
+    # Storage dynamics
+    # ------------------------------------------------------------
+    def storage_balance_rule(m, s, t):
+        if t == 0:
+            prev_soc = soc_initial[s]
+        else:
+            prev_soc = m.soc[s, t - 1]
+
+        return (
+            m.soc[s, t]
+            ==
+            prev_soc
+            + eta_charge[s] * m.charge[s, t] * dt / e_cap[s]
+            - m.discharge[s, t] * dt / (eta_discharge[s] * e_cap[s])
+        )
+
+    m.storage_balance = pyo.Constraint(m.S, m.T, rule=storage_balance_rule)
+
+    def terminal_soc_rule(m, s):
+        if soc_terminal[s] is None:
+            return pyo.Constraint.Skip
+        return m.soc[s, horizon_hours - 1] == soc_terminal[s]
+
+    m.terminal_soc = pyo.Constraint(m.S, rule=terminal_soc_rule)
+
+    # ------------------------------------------------------------
+    # Net-load balance
+    # ------------------------------------------------------------
+    def net_load_balance_rule(m, t):
+        thermal_generation = sum(m.pg[g, t] for g in m.G)
+
+        storage_injection = sum(
+            m.discharge[s, t] - m.charge[s, t]
+            for s in m.S
+        )
+
+        return (
+            thermal_generation
+            + storage_injection
+            + m.shed[t]
+            - m.curt[t]
+            ==
+            net_load[t]
+        )
+
+    m.net_load_balance = pyo.Constraint(m.T, rule=net_load_balance_rule)
+
+    # Optional physical upper bounds for shed and curtailment.
+    # These prevent arbitrarily weird slack behavior.
+    def shed_bound_rule(m, t):
+        return m.shed[t] <= max(total_load[t], 0.0)
+
+    m.shed_bound = pyo.Constraint(m.T, rule=shed_bound_rule)
+
+    def curt_bound_rule(m, t):
+        return m.curt[t] <= max(total_renewable_avail[t], 0.0)
+
+    m.curt_bound = pyo.Constraint(m.T, rule=curt_bound_rule)
+
+    # ------------------------------------------------------------
+    # Objective
+    # ------------------------------------------------------------
+    def objective_rule(m):
+        generation_cost = sum(
+            gen_cost[g] * m.pg[g, t]
+            for g in m.G
+            for t in m.T
+        )
+
+        shed_cost = sum(
+            load_shed_penalty * m.shed[t]
+            for t in m.T
+        )
+
+        curtailment_cost = sum(
+            renewable_curtailment_penalty * m.curt[t]
+            for t in m.T
+        )
+
+        storage_cycling_cost = cycling_penalty * sum(
+            m.charge[s, t] + m.discharge[s, t]
+            for s in m.S
+            for t in m.T
+        )
+
+        return (
+            generation_cost
+            + shed_cost
+            + curtailment_cost
+            + storage_cycling_cost
+        )
+
+    m.obj = pyo.Objective(rule=objective_rule, sense=pyo.minimize)
+
+    # ------------------------------------------------------------
+    # Solve
+    # ------------------------------------------------------------
+    solver = pyo.SolverFactory(solver_name)
+
+    if solver_options is not None:
+        for key, val in solver_options.items():
+            solver.options[key] = val
+
+    results = solver.solve(m, tee=True)
+
+    termination = results.solver.termination_condition
+
+    acceptable = {
+        pyo.TerminationCondition.optimal,
+        pyo.TerminationCondition.locallyOptimal,
+    }
+
+    if termination not in acceptable:
+        raise RuntimeError(
+            f"Net-load storage scheduling LP did not solve optimally. "
+            f"Termination condition: {termination}"
+        )
+
+    # ------------------------------------------------------------
+    # Extract SOC
+    # ------------------------------------------------------------
+    soc_by_storage = {}
+
+    for sid in storage_ids:
+        soc_by_storage[sid] = [
+            float(pyo.value(m.soc[sid, t]))
+            for t in Tset
+        ]
+
+    # ------------------------------------------------------------
+    # Write SOC back into original data
+    # ------------------------------------------------------------
+    if write_to_data:
+        for sid in storage_ids:
+            storage_dict = storage_elements[sid]
+
+            if "state_of_charge" not in storage_dict:
+                storage_dict["state_of_charge"] = {
+                    "data_type": "time_series",
+                    "values": [None for _ in range(total_periods)],
+                }
+
+            if not isinstance(storage_dict["state_of_charge"], dict):
+                storage_dict["state_of_charge"] = {
+                    "data_type": "time_series",
+                    "values": [None for _ in range(total_periods)],
+                }
+
+            storage_dict["state_of_charge"]["data_type"] = "time_series"
+
+            if "values" not in storage_dict["state_of_charge"]:
+                storage_dict["state_of_charge"]["values"] = [
+                    None for _ in range(total_periods)
+                ]
+
+            if len(storage_dict["state_of_charge"]["values"]) != total_periods:
+                storage_dict["state_of_charge"]["values"] = [
+                    None for _ in range(total_periods)
+                ]
+
+            soc_vals = soc_by_storage[sid]
+
+            for t, soc in enumerate(soc_vals):
+                full_idx = (start_idx + t) % total_periods
+                storage_dict["state_of_charge"]["values"][full_idx] = soc
+
+    return data

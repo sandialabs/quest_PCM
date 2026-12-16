@@ -1,0 +1,31 @@
+DA_lookahead_periods: 0
+Flexible Ramp Down: null
+Flexible Ramp Up: null
+NonSpinning Reserve: None
+RT_lookahead_periods: 1
+RT_resolution: 60
+Regulation Down: null
+Regulation Up: null
+Spinning Reserve: null
+Supplemental Reserve: None
+System Reserve: None
+baseMVA: 100.0
+branch_contingency: false
+end_date: 12/31/2045
+evaluate_degradation: false
+load_timeseries_aggregation_level: node
+mipgap: 0.01
+output_interval: at_once
+plot_ancillary_services: true
+plot_storage_details: true
+plotly_plots: false
+run_RTSCED_as: MILP
+simulate_DA_only: true
+solve_pricing_problem: false
+solver: cplex
+start_date: 01/01/2045
+storage_AS_participation_level: 0
+DA_to_copper_sheet: true
+solve_ESS_scheduling_problem: true
+storage_scheduling_horizon: 8760
+CopperSheet_for_storage_scheduling: false

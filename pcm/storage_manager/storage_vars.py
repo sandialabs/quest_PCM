@@ -1,170 +1,338 @@
 from pyomo.environ import *
 from egret.model_library.unit_commitment.status_vars import _is_relaxed
 
-class StorageVars():
-    """
-    StorageVars defines and initializes all Pyomo variables and expressions related to storage operation
-    for GESS, BESS, and PHS units.
 
-    Attributes:
-        opt_model: The Pyomo model to which variables and expressions are added.
+class StorageVars:
+    """
+    Defines variables and aggregate expressions for unified unit-level storage.
+
     """
 
     def __init__(self, pyomo_model):
-        """
-        Initialize the StorageVars object.
-
-        Args:
-            model: The Pyomo model object to operate on.
-        """
         self.opt_model = pyomo_model
 
-    ##################################
-    # Common Storage Variables
-    ##################################
-    def define_storage_common_vars(self):
-        """
-        Define variables for storage operation that are common to all storage types (GESS, BESS, PHS).
-
-        - Binary or relaxed variables to control charging and discharging modes.
-        - State of charge (SoC) and SoC slack variables.
-        - Ancillary service (AS) participation binaries for BESS and PHS.
-        - Fixes variables for BESS and PHS as required by EGRET.
-        """
+    def define_storage_vars(self):
         model = self.opt_model
 
-        # Storage decision variables: charging/discharging mode
-        if _is_relaxed(model):
-            model.InputStorage = Var(model.Storage, model.TimePeriods, within=Reals)
-            model.OutputStorage = Var(model.Storage, model.TimePeriods, within=Reals)
-            # Fix variables to provided values in relaxed case
-            # for s in model.GESS_Storage:
-            #     for t in model.TimePeriods:
-            #         model.InputStorage[s, t].fix(value(model.FixedStorageInput[s, t]))
-            #         model.OutputStorage[s, t].fix(value(model.FixedStorageOutput[s, t]))
-        else:
-            model.InputStorage = Var(model.Storage, model.TimePeriods, within=Binary)
-            model.OutputStorage = Var(model.Storage, model.TimePeriods, within=Binary)
-
-        # State of charge and slack variables
-        model.SocStorage = Var(model.Storage, model.TimePeriods, within=PercentFraction)
-        model.soc_slack = Var(model.Storage, model.TimePeriods, within=PercentFraction)
-
-        # For BESS and PHS, fix binaries as required by EGRET
-        for s in model.BESS_PHS_set:
+        # Legacy variables from EGRET, define but fix to zero
+        model.InputStorage = Var(model.Storage, model.TimePeriods, within=Reals)
+        model.OutputStorage = Var(model.Storage, model.TimePeriods, within=Reals)
+        for s in model.Storage:
             for t in model.TimePeriods:
-                model.InputStorage[s, t].fix(1)
-                model.OutputStorage[s, t].fix(1)
+                model.InputStorage[s, t].fix(0)
+                model.OutputStorage[s, t].fix(0)
+                
+        #######################################################################
+        # Unit-level charge/discharge mode variables
+        #######################################################################
 
-        # Ancillary service participation binaries for BESS and PHS
         if _is_relaxed(model):
-            model.BinStorage_reg = Var(model.BESS_PHS_set, model.TimePeriods, within=Reals)
-            model.BinStorage_SP = Var(model.BESS_PHS_set, model.TimePeriods, within=Reals)
-            model.BinStorage_NSP = Var(model.BESS_PHS_set, model.TimePeriods, within=Reals)
-            model.BinStorage_SUPP = Var(model.BESS_PHS_set, model.TimePeriods, within=Reals)
-            # Fix variables to provided values in relaxed case
-            for s in model.BESS_PHS_set:
-                for t in model.TimePeriods:
-                    model.BinStorage_reg[s, t].fix(value(model.FixedStorageReg[s, t]))
-                    model.BinStorage_SP[s, t].fix(value(model.FixedStorageSP[s, t]))
-                    model.BinStorage_NSP[s, t].fix(value(model.FixedStorageNSP[s, t]))
-                    model.BinStorage_SUPP[s, t].fix(value(model.FixedStorageSUPP[s, t]))
+            mode_domain = UnitInterval
+            startup_domain = UnitInterval
         else:
-            model.BinStorage_reg = Var(model.BESS_PHS_set, model.TimePeriods, within=Binary)
-            model.BinStorage_SP = Var(model.BESS_PHS_set, model.TimePeriods, within=Binary)
-            model.BinStorage_NSP = Var(model.BESS_PHS_set, model.TimePeriods, within=Binary)
-            model.BinStorage_SUPP = Var(model.BESS_PHS_set, model.TimePeriods, within=Binary)
+            mode_domain = Binary
+            startup_domain = Binary
 
-    ##################################
-    # BESS Variables
-    ##################################
-    def define_BESS_vars(self):
-        """
-        Define variables and expressions specific to Battery Energy Storage Systems (BESS).
+        model.UnitChargeMode = Var(
+            model.StorageUnits,
+            model.TimePeriods,
+            within=mode_domain
+        )
 
-        - Power charge/discharge variables and bounds.
-        - Ancillary service (AS) provision variables for regulation, spinning, non-spinning, and supplemental reserves.
-        - Expressions for total input and output, including AS participation.
+        model.UnitDischargeMode = Var(
+            model.StorageUnits,
+            model.TimePeriods,
+            within=mode_domain
+        )
+
+        #######################################################################
+        # Unit-level startup variables
+        #######################################################################
+
+        model.UnitChargeStartup = Var(
+            model.StorageUnits,
+            model.TimePeriods,
+            within=UnitInterval
+        )
+
+        model.UnitDischargeStartup = Var(
+            model.StorageUnits,
+            model.TimePeriods,
+            within=UnitInterval
+        )
+
+        #######################################################################
+        # Unit-level charge/discharge power variables
+        #######################################################################
+
+        def charge_power_bounds_rule(m, s, u, t):
+            return 0.0, m.MaxPowerCharge[s, u, t]
+
+        def discharge_power_bounds_rule(m, s, u, t):
+            return 0.0, m.MaxPowerDischarge[s, u, t]
+
+        model.PowerCharge = Var(
+            model.StorageUnits,
+            model.TimePeriods,
+            within=NonNegativeReals,
+            bounds=charge_power_bounds_rule
+        )
+
+        model.PowerDischarge = Var(
+            model.StorageUnits,
+            model.TimePeriods,
+            within=NonNegativeReals,
+            bounds=discharge_power_bounds_rule
+        )
+
+        #######################################################################
+        # Storage-level SoC variables
+        #######################################################################
+        model.SocStorage = Var(
+            model.Storage,
+            model.TimePeriods,
+            within=PercentFraction
+        )
+
+        model.soc_slack = Var(
+            model.Storage,
+            model.TimePeriods,
+            within=PercentFraction
+        )
+
+        #######################################################################
+        # Ancillary service reserve variables
+        #######################################################################
+        # No reserve commitment binaries.
+        # No reserve stacking binaries.
+        #
+        # Reserve variables are continuous and bounded directly by charge or
+        # discharge capability.
+        #######################################################################
+
+        def reserve_bounds_rule(m, s, u, a, t):
+            if not value(m.StorageASParticipant[s]):
+                return 0.0, 0.0
+            
+            if value(m.AllowReserveModeSwitch[s]) == 1:
+                return (0.0, m.MaxPowerCharge[s, u, t] + m.MaxPowerDischarge[s, u, t])
+
+            if a in m.DownwardAncillaryServices:
+                return 0.0, m.MaxPowerCharge[s, u, t]
+
+            return 0.0, m.MaxPowerDischarge[s, u, t]
+
+        model.StorageReserve = Var(model.StorageReserveIndex, model.TimePeriods, within=NonNegativeReals, bounds=reserve_bounds_rule)
+
+        #######################################################################
+        # Fix relaxed variables if fixed values are supplied
+        #######################################################################
+
+        if _is_relaxed(model):
+            self._fix_relaxed_storage_vars()
+
+        #######################################################################
+        # Aggregate expressions
+        #######################################################################
+
+        self._define_storage_expressions()
+
+    def _fix_relaxed_storage_vars(self):
         """
+        Optional fixing for relaxed formulations.
+
+        This assumes params may exist:
+            model.FixedStorageChargeMode[s, u, t]
+            model.FixedStorageDischargeMode[s, u, t]
+
+        If the fixed value is None, the variable is left unfixed.
+        """
+
         model = self.opt_model
 
-        def power_output_storage_bounds_rule(m, s, t):
-            return (0, m.BESS_Pmax[s, t])
+        if hasattr(model, "FixedStorageChargeMode"):
+            for s, u in model.StorageUnits:
+                for t in model.TimePeriods:
+                    fixed_val = value(
+                        model.FixedStorageChargeMode[s, u, t],
+                        exception=False
+                    )
 
-        # Power charge/discharge variables
-        model.PowerChargeBESS = Var(model.BESS_Storage, model.TimePeriods, within=NonNegativeReals, bounds=power_output_storage_bounds_rule)
-        model.PowerDischargeBESS = Var(model.BESS_Storage, model.TimePeriods, within=NonNegativeReals, bounds=power_output_storage_bounds_rule)
+                    if fixed_val is not None:
+                        model.UnitChargeMode[s, u, t].fix(fixed_val)
 
-        # Ancillary service provision variables
-        model.BESS_RegUP = Var(model.BESS_Storage, model.TimePeriods, within=NonNegativeReals, bounds=power_output_storage_bounds_rule)
-        model.BESS_RegDOWN = Var(model.BESS_Storage, model.TimePeriods, within=NonNegativeReals, bounds=power_output_storage_bounds_rule)
-        model.BESS_SP = Var(model.BESS_Storage, model.TimePeriods, within=NonNegativeReals, bounds=power_output_storage_bounds_rule)
-        model.BESS_NSP = Var(model.BESS_Storage, model.TimePeriods, within=NonNegativeReals, bounds=power_output_storage_bounds_rule)
-        model.BESS_SUPP = Var(model.BESS_Storage, model.TimePeriods, within=NonNegativeReals, bounds=power_output_storage_bounds_rule)
+        if hasattr(model, "FixedStorageDischargeMode"):
+            for s, u in model.StorageUnits:
+                for t in model.TimePeriods:
+                    fixed_val = value(
+                        model.FixedStorageDischargeMode[s, u, t],
+                        exception=False
+                    )
 
-        # Expressions for total input/output including AS
-        def BESS_total_input(model, s, t):
-            return model.PowerChargeBESS[s, t] + model.BESS_RegDOWN[s, t] * model.RegDOWN_efficiency[t]
-        model.BESS_TotalInput = Expression(model.BESS_Storage, model.TimePeriods, rule=BESS_total_input)
+                    if fixed_val is not None:
+                        model.UnitDischargeMode[s, u, t].fix(fixed_val)
 
-        def BESS_total_output(model, s, t):
-            return model.PowerDischargeBESS[s, t] + model.BESS_RegUP[s, t] * model.RegUP_efficiency[t]
-        model.BESS_TotalOutput = Expression(model.BESS_Storage, model.TimePeriods, rule=BESS_total_output)
-
-    ##################################
-    # PHS Variables
-    ##################################
-    def define_PHS_vars(self):
-        """
-        Define variables and expressions specific to Pumped Hydro Storage (PHS) units.
-
-        - Unit-level discharge flow, pump, and generator variables.
-        - Ancillary service (AS) provision variables for each unit.
-        - Mode and startup variables for generation and pumping.
-        - Expressions for conventional mode and unit-level participation.
-        - Handles both relaxed and integer (binary) formulations.
-        """
+    def _define_storage_expressions(self):
         model = self.opt_model
 
-        # Discharge flow variable for each unit
-        def PHS_unit_gen_flow_rule(m, s, u, t):
-            return (0, m.PHS_MaxWaterDischargeLevel[s])
-        model.PHS_unit_Discharge_Flow_abovemin = Var(model.PHS_units, model.TimePeriods, within=NonNegativeReals, bounds=PHS_unit_gen_flow_rule)
+        #######################################################################
+        # Total charge power by storage plant
+        #######################################################################
 
-        # Pump and generator bounds
-        def PHS_pump_bounds_rule(m, s, u, t):
-            return (0, m.PHS_Pump_rating[s])
-        def PHS_gen_bounds_rule(m, s, u, t):
-            return (0, m.PHS_Gen_max_rating[s])
+        def total_charge_rule(m, s, t):
+            return sum(
+                m.PowerCharge[s, u, t]
+                for u in m.UnitsOfStorage[s]
+            )
 
-        # Ancillary service provision variables for each unit
-        model.PHS_unit_RegUP = Var(model.PHS_units, model.TimePeriods, within=NonNegativeReals, bounds=PHS_gen_bounds_rule)
-        model.PHS_unit_RegDOWN = Var(model.PHS_units, model.TimePeriods, within=NonNegativeReals, bounds=PHS_gen_bounds_rule)
-        model.PHS_unit_SP = Var(model.PHS_units, model.TimePeriods, within=NonNegativeReals, bounds=PHS_gen_bounds_rule)
-        model.PHS_unit_NSP = Var(model.PHS_units, model.TimePeriods, within=NonNegativeReals, bounds=PHS_gen_bounds_rule)
-        model.PHS_unit_SUPP_ON = Var(model.PHS_units, model.TimePeriods, within=NonNegativeReals, bounds=PHS_gen_bounds_rule)
-        model.PHS_unit_SUPP_OFF = Var(model.PHS_units, model.TimePeriods, within=NonNegativeReals, bounds=PHS_gen_bounds_rule)
+        model.TotalPowerCharge = Expression(
+            model.Storage,
+            model.TimePeriods,
+            rule=total_charge_rule
+        )
 
-        # Mode and startup variables (relaxed or binary)
-        if _is_relaxed(model):
-            model.PHS_unit_genmode = Var(model.PHS_units, model.TimePeriods, within=NonNegativeReals)
-            model.PHS_unit_pumpmode = Var(model.PHS_units, model.TimePeriods, within=NonNegativeReals)
-            model.PHS_unit_genstart = Var(model.PHS_units, model.TimePeriods, within=NonNegativeReals)
-            model.PHS_unit_pumpstart = Var(model.PHS_units, model.TimePeriods, within=NonNegativeReals)
-            model.PHS_conv_var = Var(model.PHS_Storage, model.TimePeriods, within=NonNegativeReals)
-            # Fix variables to provided values in relaxed case
-            for s, u in model.PHS_units:
-                for t in model.TimePeriods:
-                    model.PHS_conv_var[s, t].fix(value(model.FixedConventionalmode[s, t]))
-                    if not model.relax_PHS_vars[s]:
-                        model.PHS_unit_genmode[s, u, t].fix(value(model.FixedPHSgenmode[s, u, t]))
-                        model.PHS_unit_pumpmode[s, u, t].fix(value(model.FixedPHSpumpmode[s, u, t]))
-                    model.PHS_unit_genstart[s, u, t].fix(value(model.FixedPHSgenstart[s, u, t]))
-                    model.PHS_unit_pumpstart[s, u, t].fix(value(model.FixedPHSpumpstart[s, u, t]))
-        else:
-            model.PHS_unit_genmode = Var(model.PHS_units, model.TimePeriods, within=Binary)
-            model.PHS_unit_pumpmode = Var(model.PHS_units, model.TimePeriods, within=Binary)
-            model.PHS_unit_genstart = Var(model.PHS_units, model.TimePeriods, within=Binary)
-            model.PHS_unit_pumpstart = Var(model.PHS_units, model.TimePeriods, within=Binary)
-            model.PHS_conv_var = Var(model.PHS_Storage, model.TimePeriods, within=Binary)
+        #######################################################################
+        # Total discharge power by storage plant
+        #######################################################################
 
+        def total_discharge_rule(m, s, t):
+            return sum(
+                m.PowerDischarge[s, u, t]
+                for u in m.UnitsOfStorage[s]
+            )
+
+        model.TotalPowerDischarge = Expression(
+            model.Storage,
+            model.TimePeriods,
+            rule=total_discharge_rule
+        )
+
+        def unit_upward_reserve_rule(m, s, u, t):
+            return sum(
+                m.StorageReserve[s, u, a, t]
+                for a in m.UpwardAncillaryServices
+                if (s, u, a) in m.StorageReserveIndex
+            )
+
+        model.UnitUpwardReserve = Expression(
+            model.StorageUnits,
+            model.TimePeriods,
+            rule=unit_upward_reserve_rule
+        )
+        def unit_downward_reserve_rule(m, s, u, t):
+            return sum(
+                m.StorageReserve[s, u, a, t]
+                for a in m.DownwardAncillaryServices
+                if (s, u, a) in m.StorageReserveIndex
+            )
+
+        model.UnitDownwardReserve = Expression(
+            model.StorageUnits,
+            model.TimePeriods,
+            rule=unit_downward_reserve_rule
+        )
+        #######################################################################
+        # Total reserve by storage plant and AS product
+        #######################################################################
+
+        def total_reserve_rule(m, s, a, t):
+            return sum(
+                m.StorageReserve[s, u, a, t]
+                for u in m.UnitsOfStorage[s]
+                if (s, u, a) in m.StorageReserveIndex
+            )
+
+        model.TotalReserve = Expression(
+            model.Storage,
+            model.AncillaryServices,
+            model.TimePeriods,
+            rule=total_reserve_rule
+        )
+
+        #######################################################################
+        # Total upward reserve by storage plant
+        #######################################################################
+
+        def total_upward_reserve_rule(m, s, t):
+            return sum(
+                m.TotalReserve[s, a, t]
+                for a in m.UpwardAncillaryServices
+            )
+
+        model.TotalUpwardReserve = Expression(
+            model.Storage,
+            model.TimePeriods,
+            rule=total_upward_reserve_rule
+        )
+
+        #######################################################################
+        # Total downward reserve by storage plant
+        #######################################################################
+
+        def total_downward_reserve_rule(m, s, t):
+            return sum(
+                m.TotalReserve[s, a, t]
+                for a in m.DownwardAncillaryServices
+            )
+
+        model.TotalDownwardReserve = Expression(
+            model.Storage,
+            model.TimePeriods,
+            rule=total_downward_reserve_rule
+        )
+
+        #######################################################################
+        # Deployed reserve energy-equivalent power terms
+        #######################################################################
+
+        def deployed_upward_reserve_rule(m, s, t):
+            return sum(
+                m.ReserveDeploymentFactor[a, t] * m.TotalReserve[s, a, t]
+                for a in m.UpwardAncillaryServices
+            )
+
+        model.DeployedUpwardReserve = Expression(
+            model.Storage,
+            model.TimePeriods,
+            rule=deployed_upward_reserve_rule
+        )
+
+        def deployed_downward_reserve_rule(m, s, t):
+            return sum(
+                m.ReserveDeploymentFactor[a, t] * m.TotalReserve[s, a, t]
+                for a in m.DownwardAncillaryServices
+            )
+
+        model.DeployedDownwardReserve = Expression(
+            model.Storage,
+            model.TimePeriods,
+            rule=deployed_downward_reserve_rule
+        )
+
+        #######################################################################
+        # Total input/output including reserve deployment
+        #######################################################################
+
+        def total_input_with_reserve_rule(m, s, t):
+            return (
+                m.TotalPowerCharge[s, t]
+                + m.DeployedDownwardReserve[s, t]
+            )
+
+        model.TotalStorageInput = Expression(
+            model.Storage,
+            model.TimePeriods,
+            rule=total_input_with_reserve_rule
+        )
+
+        def total_output_with_reserve_rule(m, s, t):
+            return (
+                m.TotalPowerDischarge[s, t]
+                + m.DeployedUpwardReserve[s, t]
+            )
+
+        model.TotalStorageOutput = Expression(
+            model.Storage,
+            model.TimePeriods,
+            rule=total_output_with_reserve_rule
+        )

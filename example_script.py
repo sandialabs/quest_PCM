@@ -6,8 +6,8 @@ from pcm.market_manager.market_main import MarketSimulator
 from pcm.result_manager.result_main import ResultManager# %%
 
 egret_logger.setLevel(logging.ERROR)
-main_data_path = "Data/RTS_GMLC"
-yaml_path = "config/GMLC_config.yaml"
+main_data_path = "Data/R0_NoLDES"
+yaml_path = "Data/R0_NoLDES/input_pcm.yaml"
 
 input_manager = DataManager(main_data_path, yaml_path)
 input_manager.export_input_json()

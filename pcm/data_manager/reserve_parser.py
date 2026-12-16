@@ -145,13 +145,14 @@ class ReserveParser:
         """
         mapper = {"regulation_up_deployed": "RegUp usage (fraction)",
                   "regulation_down_deployed": "RegDown usage (fraction)",
-                  "spinning_reserve_deployed": "Spin usage (minutes)",
-                  "nonspinning_reserve_deployed": "NonSpin usage (minutes)",
-                  "supplemental_reserve_deployed": "SR usage (minutes)"}
+                  "spinning_reserve_deployed": "Spin usage (fraction)",
+                  "nonspinning_reserve_deployed": "NonSpin usage (fraction)",
+                  "supplemental_reserve_deployed": "SR usage (fraction)",
+                  "fleramp_up_deployed": "FlexUp usage (fraction)",
+                  "flexramp_down_deployed": "FlexDown usage (fraction)"
+                  }
         
-        cumsum_columns = ["Spin usage (minutes)", "NonSpin usage (minutes)", "SR usage (minutes)"]
-        _, filtered_dat = self.utils.filter_data_timesteps(time_settings, None, df_ts, cumsum_cols = cumsum_columns)
-        filtered_dat[cumsum_columns] = filtered_dat[cumsum_columns]/self.config["RT_resolution"]
+        _, filtered_dat = self.utils.filter_data_timesteps(time_settings, None, df_ts)
         for reserve_type, usage_col in mapper.items():       
             self.reserve_deployment[reserve_type] = {"data_type": "time_series", "values": filtered_dat[usage_col].tolist()}
             

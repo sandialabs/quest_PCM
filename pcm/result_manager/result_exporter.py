@@ -365,6 +365,8 @@ class ResultExporter:
                         storage_totals[storage_num]["Non-Spinning Reserve Revenue ($)"] = 0
                     if config.get("Supplemental Reserve") is not None:
                         storage_totals[storage_num]["Supplemental Reserve Revenue ($)"] = 0
+                    if config.get("Flexible Ramp Up") is not None or config.get("Flexible Ramp Up") is not None:
+                        storage_totals[storage_num]["FlexRamp Revenue ($)"] = 0
                     storage_totals[storage_num]["Total Revenue ($)"] = 0
 
                 # Safe helpers (optional)
@@ -374,7 +376,7 @@ class ResultExporter:
                 storage_totals[storage_num]["Total charge (MWh)"] +=  charge_energy
                 storage_totals[storage_num]["Total discharge (MWh)"] += discharge_energy
                 storage_totals[storage_num]["Approx. Throughput (MWh)"] += discharge_energy + charge_energy
-                sto_operational_cost = sum(c('operational_cost'))
+                sto_operational_cost = 0 #sum(c('operational_cost'))
                 storage_totals[storage_num]["Cost ($)"] += sto_operational_cost
 
                 sto_energy_rev = sum(c('energy_revenue'))
@@ -400,6 +402,11 @@ class ResultExporter:
                     sto_supp_rev_daily = sum(c('supplemental_reserve_revenue'))
                     storage_totals[storage_num]["Supplemental Reserve Revenue ($)"] += sto_supp_rev_daily
                     daily_sto_rev += sto_supp_rev_daily
+
+                if config["Regulation Up"] is not None or config["Regulation Down"] is not None:
+                    sto_flex_rev_daily = sum(c('flexible_ramp_up_revenue')) + sum(c('flexible_ramp_down_revenue'))
+                    storage_totals[storage_num]["FlexRamp Revenue ($)"] += sto_flex_rev_daily
+                    daily_sto_rev += sto_flex_rev_daily
 
                 storage_totals[storage_num]["Total Revenue ($)"] += daily_sto_rev
 

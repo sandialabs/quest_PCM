@@ -8,6 +8,7 @@ from egret.data.model_data import ModelData
 from egret.common.log import logger as egret_logger
 from pcm.market_manager.egret_decorators import apply_egret_decorators
 import pcm.market_manager.market_utils as MarketUtils
+from pcm.market_manager.storage_validator import validate_storage_solution
 
 class MarketSimulator:
     """
@@ -48,6 +49,8 @@ class MarketSimulator:
         """
         json_folder = self.data_obj.json_file_directory
         self.DA_model = ModelData.read(os.path.join(json_folder, 'DA_data.json'))
+        if self.data_obj.config.get("DA_to_copper_sheet", False):
+            self.utils.convert_to_copper_sheet(self.DA_model)
         if not self.simulate_day_ahead:
             self.RT_model = ModelData.read(os.path.join(json_folder, 'RT_data.json'))
     
@@ -119,54 +122,13 @@ class MarketSimulator:
         else:
             solver_arg = solver_name
             solver_options = None
+            # solver_options = {
+            #     "threads": 2,
+            # }
+
             mipgap_arg = self.data_obj.config.get("mipgap", 0.001)
             timelimit_arg = None
 
-        solver_name = self.data_obj.config["solver"]  
-        def patch_egret_solverfactory_for_appsi_highs():
-            import egret.common.solver_interface as egret_si
-
-            original_solver_factory = egret_si.po.SolverFactory
-
-            def patched_solver_factory(solver_name, *args, **kwargs):
-                solver = original_solver_factory(solver_name, *args, **kwargs)
-
-                if solver_name == "appsi_highs":
-                    try:
-                        solver.name = "appsi_highs"
-                    except Exception:
-                        try:
-                            type(solver).name = "appsi_highs"
-                        except Exception:
-                            pass
-                def reset(self):
-                    # No-op reset for appsi_highs LegacySolver
-                    return None
-                import types
-                solver.reset = types.MethodType(reset, solver)
-                return solver
-                
-            egret_si.po.SolverFactory = patched_solver_factory
-
-        if solver_name == "appsi_highs":
-            patch_egret_solverfactory_for_appsi_highs()
-
-            solver_arg = "appsi_highs"
-
-            solver_options = {
-                "mip_rel_gap": self.data_obj.config.get("mipgap", 0.001)
-            }
-
-            # Important: pass None here because HiGHS options are handled through solver_options
-            mipgap_arg = None
-            timelimit_arg = None
-
-        else:
-            solver_arg = solver_name
-            solver_options = None
-            mipgap_arg = self.data_obj.config.get("mipgap", 0.001)
-            timelimit_arg = None
-            
         if model_relaxed:
             pyomo_md.dual = Suffix(direction=Suffix.IMPORT)
         
@@ -176,7 +138,7 @@ class MarketSimulator:
             mipgap=mipgap_arg,
             timelimit=None,
             solver_tee=tee,
-            symbolic_solver_labels=False,
+            symbolic_solver_labels=True,
             solver_options=solver_options,
             solve_method_options=None,
             relaxed=model_relaxed
@@ -279,10 +241,10 @@ class MarketSimulator:
             current_scheduling_model.data["current_market"] = "DA"
             current_scheduling_model.data["scheduling_problem"] = 1
 
-            scheduling_model_solved = self.uc_solver(current_scheduling_model, model_relaxed=True, tee= True)
-
+            #scheduling_model_solved = self.uc_solver(current_scheduling_model, model_relaxed=True, tee= True)
+            scheduling_model_solved = self.utils.dispatch_storage_schedule_netload_pyomo(current_scheduling_model.data, start_hour = 1)
             for s, storage_dict in self.DA_model.elements(element_type='storage'):
-                soc_vals = scheduling_model_solved.data["elements"]["storage"][s]["state_of_charge"]["values"]
+                soc_vals = scheduling_model_solved["elements"]["storage"][s]["state_of_charge"]["values"]
                 soc_vals_all[s].extend(soc_vals)
                 for t, soc in zip(horizon_time_keys, soc_vals):
                     full_idx = model_time_key_to_idx[t]
@@ -290,7 +252,7 @@ class MarketSimulator:
                     
         scheduling_results_store = os.path.join(os.getcwd(), "Results")
         scheduling_soc_df = pd.DataFrame(soc_vals_all)
-        scheduling_soc_df.to_csv(os.path.join(scheduling_results_store, "scheduling_soc.csv"), index=False)
+        #scheduling_soc_df.to_csv(os.path.join(scheduling_results_store, "scheduling_soc2.csv"), index=False)
 
     def _simulate_day_ahead(self, current_day, DA_timekeys, day, initializer_model):
         """
@@ -313,6 +275,7 @@ class MarketSimulator:
             self.utils.populate_initial_status(initializer_model, md_DA, self.data_obj.config.get("RT_resolution", 60))
         self.utils.fix_penalties_egret(md_DA, md_DA.data["system"], 1000)
         pyomo_DA_sol, md_DA_sol = self.uc_solver(md_DA, return_pyomo_result=True, tee = False)
+        
         #Record the PTDFs for future use if not already stored and no outages are present
         if not self.PTDF_holder and not self.outage_flag:
             self.PTDF_holder = pyomo_DA_sol._PTDFs
@@ -397,7 +360,6 @@ class MarketSimulator:
                 except Exception:
                     # fallback: relax PHS binaries and retry
                     print(f"SCED failed for {current_day} at {current_time}. Relaxing PHS binary variables.")
-                    self.utils.relax_PHS_binaries(md_RT_current)
                     md_RT_sol = self.uc_solver(md_RT_current, model_relaxed=True)
 
                 # truncated (first-period) solution returned for downstream use
@@ -408,8 +370,8 @@ class MarketSimulator:
                 self.utils.fix_penalties_egret(md_RT_current, md_RT_current.data["system"], 1000)
 
                 # solve MILP to get integer commitment and dispatch (return both pyomo and egret results)
-                pyomo_RT_sol, md_RT_sol = self.uc_solver(md_RT_current, return_pyomo_result=True)
-
+                pyomo_RT_sol, md_RT_sol = self.uc_solver(md_RT_current, return_pyomo_result=True, tee=False)
+                
                 # build pricing problem: fix binaries from integer solve, relax, and resolve for prices
                 price_RT_model = md_RT_current.clone()
                 if self.solve_pricing_problem:
@@ -432,3 +394,4 @@ class MarketSimulator:
             initializer_model = last_truncated
 
         return rt_results, initializer_model
+

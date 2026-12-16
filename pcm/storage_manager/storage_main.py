@@ -31,88 +31,74 @@ def storage_services(model):
     """
     # Initialize common storage parameters, variables, and constraints
     storage_params = StorageParams(model)
-    storage_params.initialize_storage_common_params()
+    storage_params.initialize_all_storage_params()
 
     storage_vars = StorageVars(model)
-    storage_vars.define_storage_common_vars()
+    storage_vars.define_storage_vars()
 
     storage_constraints = StorageConstraints(model)
-    storage_constraints.enforce_common_storage_constraints()
-
-    # Add GESS-specific constraints if present
-    if value(model.GESS_present):
-        storage_constraints.enforce_GESS_storage_constraints()
-
-    # Add BESS-specific parameters, variables, and constraints if present
-    if value(model.BESS_present):
-        storage_params.initialize_BESS_params()
-        storage_vars.define_BESS_vars()
-        storage_constraints.enforce_BESS_constraints()
-
-    # Add PHS-specific parameters, variables, and constraints if present
-    if value(model.PHS_present):
-        storage_params.initialize_PHS_params()
-        storage_vars.define_PHS_vars()
-        storage_constraints.enforce_PHS_unit_constraints()
-        storage_constraints.enforce_PHS_constraints()
+    storage_constraints.enforce_storage_constraints()
         
     # Define storage cost expression (includes slack and technology-specific costs)
     def storage_cost_rule(m, s, t): 
-        if s in m.PHS_Storage:
-            approx_MWh_cap = m.PHS_conversion_coefficient[s] * m.PHS_UpperReservoirMaxLevel[s]
-        else:
-            approx_MWh_cap = m.MaximumEnergyStorage[s]
-        cost = m.soc_slack[s,t] * m.RT_SOC_deviation_penalty * approx_MWh_cap
-        if s in m.GESS_Storage:
-            cost += m.GESS_cost[s, t] 
-        if s in m.BESS_Storage:
-            cost += m.BESS_cost[s, t] 
-        if s in m.PHS_Storage:
-            cost += m.PHS_cost[s, t] 
-        return cost
+        
+        slack_cost = m.soc_slack[s,t] * m.RT_SOC_deviation_penalty * m.EnergyCapacity[s]
+       
+        return slack_cost + m.StorageOperatingCost[s, t]
 
     model.StorageCost = Expression(model.Storage, model.TimePeriods, rule=storage_cost_rule)
 
-    # Helper function to aggregate power variables across storage types
-    def aggregate_power(m, s, t, input_name_GESS, input_name_BESS, input_name_PHS):
-        temp_val = 0
-        if input_name_GESS and s in m.GESS_Storage:
-            temp_val  = getattr(m, input_name_GESS)[s, t]
-        if input_name_BESS and s in m.BESS_Storage:
-            temp_val  = getattr(m, input_name_BESS)[s, t]
-        if input_name_PHS and s in m.PHS_Storage:
-            temp_val  = getattr(m, input_name_PHS)[s, t]
-        return temp_val
+    model.PowerInputStorage = Expression(model.Storage, model.TimePeriods, rule=lambda m, s, t: m.TotalStorageInput[s, t])
+    model.PowerOutputStorage = Expression(model.Storage, model.TimePeriods, rule=lambda m, s, t: m.TotalStorageOutput[s, t])
 
     # Define expressions for aggregated storage power and ancillary service provision
-    model.PowerInputStorage = Expression(
-        model.Storage, model.TimePeriods, 
-        rule=lambda m, s, t: aggregate_power(m, s, t, "PowerChargeGESS", "BESS_TotalInput", "PHS_TotalInput")
-    )
-    model.PowerOutputStorage = Expression(
-        model.Storage, model.TimePeriods, 
-        rule=lambda m, s, t: aggregate_power(m, s, t, "PowerDischargeGESS", "BESS_TotalOutput", "PHS_TotalOutput")
-    )
+    def reserve_product_expr(m, s, t, product):
+        if product in m.AncillaryServices:
+            return m.TotalReserve[s, product, t]
+        return 0.0
+    
     model.OutputStorage_RegUP = Expression(
-        model.Storage, model.TimePeriods, 
-        rule=lambda m, s, t: aggregate_power(m, s, t, None, "BESS_RegUP", "PHS_TotalRegUP")
+    model.Storage,
+    model.TimePeriods,
+    rule=lambda m, s, t: reserve_product_expr(m, s, t, "regup")
     )
+
     model.InputStorage_RegDOWN = Expression(
-        model.Storage, model.TimePeriods, 
-        rule=lambda m, s, t: aggregate_power(m, s, t, None, "BESS_RegDOWN", "PHS_TotalRegDOWN")
+        model.Storage,
+        model.TimePeriods,
+        rule=lambda m, s, t: reserve_product_expr(m, s, t, "regdown")
     )
+
     model.OutputStorage_SP = Expression(
-        model.Storage, model.TimePeriods, 
-        rule=lambda m, s, t: aggregate_power(m, s, t, None, "BESS_SP", "PHS_TotalSP")
+        model.Storage,
+        model.TimePeriods,
+        rule=lambda m, s, t: reserve_product_expr(m, s, t, "sp")
     )
+
     model.OutputStorage_NSP = Expression(
-        model.Storage, model.TimePeriods, 
-        rule=lambda m, s, t: aggregate_power(m, s, t, None, "BESS_NSP", "PHS_TotalNSP")
+        model.Storage,
+        model.TimePeriods,
+        rule=lambda m, s, t: reserve_product_expr(m, s, t, "nsp")
     )
+
     model.OutputStorage_SUPP = Expression(
-        model.Storage, model.TimePeriods, 
-        rule=lambda m, s, t: aggregate_power(m, s, t, None, "BESS_SUPP", "PHS_TotalSUPP")
+        model.Storage,
+        model.TimePeriods,
+        rule=lambda m, s, t: reserve_product_expr(m, s, t, "supp")
     )
+
+    model.OutputStorage_FlexUP = Expression(
+        model.Storage,
+        model.TimePeriods,
+        rule=lambda m, s, t: reserve_product_expr(m, s, t, "flexup")
+        )
+    
+    model.InputStorage_FlexDOWN = Expression(
+        model.Storage,
+        model.TimePeriods,
+        rule=lambda m, s, t: reserve_product_expr(m, s, t, "flexdown")
+    )
+    
     
 @add_model_attr('load_service', requires = {'data_loader': None})
 def load_services(model):
@@ -379,9 +365,11 @@ def ancillary_services(model):
         _ = Constraint(model.Storage, model.TimePeriods, rule=lambda m, s, t: m.OutputStorage_SUPP[s, t] == 0)
 
     if add_flexi_ramp_reserve:
-        flexible_ramping_reserves(model, zone_initializer_builder, zone_requirement_getter, gens_in_reserve_zone_getter, thermal_gen_attrs)
+        flexible_ramping_reserves(model, zone_initializer_builder, zone_requirement_getter, gens_in_reserve_zone_getter, thermal_gen_attrs, storage_in_reserve_zone_getter)
     else:
         model.flexible_ramping = None
+        _ = Constraint(model.Storage, model.TimePeriods, rule=lambda m, s, t: m.InputStorage_FlexDOWN[s, t] == 0)
+        _ = Constraint(model.Storage, model.TimePeriods, rule=lambda m, s, t: m.OutputStorage_FlexUP[s, t] == 0)
 
     ## Ancillary service capacity limits (enhance for ramping, start-up/shutdown)
 
@@ -963,7 +951,7 @@ def supplemental_reserves(model, zone_initializer_builder, zone_requirement_gett
 @add_model_attr('flexible_ramping', requires = {'data_loader': None,
                                                   'status_vars': None,
                                                  })
-def flexible_ramping_reserves(model, zone_initializer_builder, zone_requirement_getter, gens_in_reserve_zone_getter, thermal_gen_attrs):
+def flexible_ramping_reserves(model, zone_initializer_builder, zone_requirement_getter, gens_in_reserve_zone_getter, thermal_gen_attrs, storage_in_reserve_zone_getter):
 
     md = model.model_data
 
@@ -977,6 +965,7 @@ def flexible_ramping_reserves(model, zone_initializer_builder, zone_requirement_
     model.FlexRampZones = Set(initialize=zone_initializer_builder(_check_flex))
 
     model.ThermalGeneratorsInFlexRampZone = Set(model.FlexRampZones, initialize=gens_in_reserve_zone_getter())
+    model.StorageInFlexRampZone = Set(model.FlexRampZones, initialize=storage_in_reserve_zone_getter())
 
     ## begin flexible_ramp
     model.FlexRampMinutes = Param(within=PositiveReals, default=20.)
@@ -1017,22 +1006,26 @@ def flexible_ramping_reserves(model, zone_initializer_builder, zone_requirement_
 
     def zonal_flex_up_requirement_rule(m, rz, t):
         return sum(m.FlexUpProvided[g,t] for g in m.ThermalGeneratorsInFlexRampZone[rz]) \
+                    + sum(m.OutputStorage_FlexUP[s,t] for s in m.StorageInFlexRampZone[rz]) \
                     + m.ZonalFlexUpShortfall[rz,t] >= m.ZonalFlexUpRequirement[rz,t]
     model.ZonalFlexUpRequirementConstr = Constraint(model.FlexRampZones, model.TimePeriods, rule=zonal_flex_up_requirement_rule)
 
     def zonal_flex_dn_requirement_rule(m, rz, t):
         return sum(m.FlexDnProvided[g,t] for g in m.ThermalGeneratorsInFlexRampZone[rz]) \
+                    + sum(m.InputStorage_FlexDOWN[s,t] for s in m.StorageInFlexRampZone[rz]) \
                     + m.ZonalFlexDnShortfall[rz,t] >= m.ZonalFlexDnRequirement[rz,t]
     model.ZonalFlexDnRequirementConstr = Constraint(model.FlexRampZones, model.TimePeriods, rule=zonal_flex_dn_requirement_rule)
 
     def system_flex_up_requirement_rule(m, t):
         return sum(m.FlexUpProvided[g,t] for g in m.ThermalGenerators) \
+                 + sum(m.OutputStorage_FlexUP[s,t] for s in m.Storage) \
                  + m.SystemFlexUpShortfall[t] \
                  >= m.SystemFlexUpRequirement[t]
     model.SystemFlexUpRequirementConstr = Constraint(model.TimePeriods, rule=system_flex_up_requirement_rule)
 
     def system_flex_dn_requirement_rule(m, t):
         return sum(m.FlexDnProvided[g,t] for g in m.ThermalGenerators) \
+                 + sum(m.InputStorage_FlexDOWN[s,t] for s in m.Storage) \
                  + m.SystemFlexDnShortfall[t] \
                  >= m.SystemFlexDnRequirement[t]
     model.SystemFlexDnRequirementConstr = Constraint(model.TimePeriods, rule=system_flex_dn_requirement_rule)

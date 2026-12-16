@@ -168,7 +168,7 @@ class DataManager:
             if self.RT_lookahead_periods > 0 and self.DA_lookahead_periods == 0:
                 raise ValueError("RT lookahead periods cannot be greater than 0 if DA lookahead periods is 0. Please adjust your configuration.")
             if self.RT_lookahead_periods == 0:
-                raise Warning("RT lookahead periods is set to 0. Storage SOC tracking operations will affect LMPs.")
+                warnings.warn("RT lookahead periods is set to 0. Storage SOC tracking operations will affect LMPs.")
             self.RT_resolution = self.config["RT_resolution"]
             base_RT_periods = 5  # base period in minutes
             periods_per_day = int(24 * 60 / base_RT_periods) 

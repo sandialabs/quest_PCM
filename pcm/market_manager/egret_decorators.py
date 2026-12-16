@@ -21,54 +21,54 @@ def _time_series_dict(values):
 def _populate_storage_dicts(storage, data_time_periods, baseMVA_val, model):
     '''Populate storage dictionaries with time series data from the pyomo model.'''
     time_series_keys = [
-                "regulation_up_supplied", "regulation_down_supplied", "spinning_reserve_supplied", "non_spinning_reserve_supplied", "supplemental_reserve_supplied",
-                "binvar_input", "binvar_output", "binvar_Reg", "binvar_SP", "binvar_NSP", "binvar_SUPP", "soc_mismatch_DA", "p_charge_only", "p_discharge_only"
+                "regulation_up_supplied", "regulation_down_supplied", "spinning_reserve_supplied", 
+                "non_spinning_reserve_supplied", "supplemental_reserve_supplied",
+                "flexible_ramp_up_supplied", "flexible_ramp_down_supplied",
+                "soc_mismatch_DA", "p_charge_only", "p_discharge_only"
             ]
     for s, s_dict in storage.items():
         # Build time series for each key
         time_series_dicts = {key: _preallocated_list(data_time_periods) for key in time_series_keys}    
         for dt, mt in enumerate(model.TimePeriods):
-            time_series_dicts["binvar_input"][dt] = value(model.InputStorage[s, mt])
-            time_series_dicts["binvar_output"][dt] = value(model.OutputStorage[s, mt])
             time_series_dicts["soc_mismatch_DA"][dt] = value(model.soc_slack[s, mt]) 
 
-            ch_var_name = f"PowerCharge{ s_dict['category'] }"
-            time_series_dicts["p_charge_only"][dt] = value(getattr(model, ch_var_name)[s, mt]) * baseMVA_val
-            disch_var_name = f"PowerDischarge{ s_dict['category'] }"
-            time_series_dicts["p_discharge_only"][dt] = value(getattr(model, disch_var_name)[s, mt]) * baseMVA_val
-            if s_dict.get("storage_type") != "Generic":
-                time_series_dicts["regulation_up_supplied"][dt] = value(model.OutputStorage_RegUP[s, mt]) * baseMVA_val
-                time_series_dicts["regulation_down_supplied"][dt] = value(model.InputStorage_RegDOWN[s, mt]) * baseMVA_val
-                time_series_dicts["spinning_reserve_supplied"][dt] = value(model.OutputStorage_SP[s, mt]) * baseMVA_val
-                time_series_dicts["non_spinning_reserve_supplied"][dt] = value(model.OutputStorage_NSP[s, mt]) * baseMVA_val
-                time_series_dicts["supplemental_reserve_supplied"][dt] = value(model.OutputStorage_SUPP[s, mt]) * baseMVA_val
-
-                time_series_dicts["binvar_Reg"][dt] = value(model.BinStorage_reg[s, mt])
-                time_series_dicts["binvar_SP"][dt] = value(model.BinStorage_SP[s, mt])
-                time_series_dicts["binvar_NSP"][dt] = value(model.BinStorage_NSP[s, mt])
-                time_series_dicts["binvar_SUPP"][dt] = value(model.BinStorage_SUPP[s, mt])
+            time_series_dicts["p_charge_only"][dt] = value(getattr(model, "TotalPowerCharge")[s, mt]) * baseMVA_val
+            time_series_dicts["p_discharge_only"][dt] = value(getattr(model, "TotalPowerDischarge")[s, mt]) * baseMVA_val
+            time_series_dicts["regulation_up_supplied"][dt] = value(model.OutputStorage_RegUP[s, mt]) * baseMVA_val
+            time_series_dicts["regulation_down_supplied"][dt] = value(model.InputStorage_RegDOWN[s, mt]) * baseMVA_val
+            time_series_dicts["spinning_reserve_supplied"][dt] = value(model.OutputStorage_SP[s, mt]) * baseMVA_val
+            time_series_dicts["non_spinning_reserve_supplied"][dt] = value(model.OutputStorage_NSP[s, mt]) * baseMVA_val
+            time_series_dicts["supplemental_reserve_supplied"][dt] = value(model.OutputStorage_SUPP[s, mt]) * baseMVA_val
+            time_series_dicts["flexible_ramp_up_supplied"][dt] = value(model.OutputStorage_FlexUP[s, mt]) * baseMVA_val
+            time_series_dicts["flexible_ramp_down_supplied"][dt] = value(model.InputStorage_FlexDOWN[s, mt]) * baseMVA_val
         # Assign time series dictionaries to storage
         for key, values in time_series_dicts.items():
             s_dict[key] = _time_series_dict(values)
-        if s_dict["storage_type"] == "PHS":
-            s_dict["Unit_GenMode"] = {}
-            s_dict["Unit_PumpMode"] = {}
-            s_dict["Unit_GenStart"] = {}
-            s_dict["Unit_PumpStart"] = {}
-            unit_conventional_mode_var = _preallocated_list(data_time_periods)
+
+        s_dict["Unit_ChargeMode"] = {}
+        s_dict["Unit_DischargeMode"] = {}
+        s_dict["Unit_ChargeStart"] = {}
+        s_dict["Unit_DischargeStart"] = {}
+        s_dict["Unit_PowerCharge"] = {}
+        s_dict["Unit_PowerDischarge"] = {}
+
+        for u in model.UnitsOfStorage[s]:
+
+            unit_keys = ["Unit_ChargeMode", "Unit_DischargeMode", "Unit_ChargeStart", "Unit_DischargeStart", "Unit_PowerCharge", "Unit_PowerDischarge"]
+
+            unit_dicts = {key: _preallocated_list(data_time_periods) for key in unit_keys}
+
             for dt, mt in enumerate(model.TimePeriods):
-                unit_conventional_mode_var[dt] = int(round(value(model.PHS_conv_var[s, mt])))
-            s_dict["PHSConventionalMode"] = _time_series_dict(unit_conventional_mode_var)
-            for u in range(s_dict["num_units"]):
-                unit_keys = ["Unit_GenMode", "Unit_PumpMode", "Unit_GenStart", "Unit_PumpStart"]
-                unit_dicts = {key: _preallocated_list(data_time_periods) for key in unit_keys}
-                for dt, mt in enumerate(model.TimePeriods):
-                    unit_dicts["Unit_GenMode"][dt] = int(round(value(model.PHS_unit_genmode[s, u, mt])))
-                    unit_dicts["Unit_PumpMode"][dt] = int(round(value(model.PHS_unit_pumpmode[s, u, mt])))
-                    unit_dicts["Unit_GenStart"][dt] = int(round(value(model.PHS_unit_genstart[s, u, mt])))
-                    unit_dicts["Unit_PumpStart"][dt] = int(round(value(model.PHS_unit_pumpstart[s, u, mt])))    
-                for key, values in unit_dicts.items():
-                    s_dict[key][s, u] = _time_series_dict(values)
+
+                unit_dicts["Unit_ChargeMode"][dt] = int(round(value(model.UnitChargeMode[s, u, mt])))
+                unit_dicts["Unit_DischargeMode"][dt] = int(round(value(model.UnitDischargeMode[s, u, mt])))
+                unit_dicts["Unit_ChargeStart"][dt] = value(model.UnitChargeStartup[s, u, mt])
+                unit_dicts["Unit_DischargeStart"][dt] = value(model.UnitDischargeStartup[s, u, mt])
+                unit_dicts["Unit_PowerCharge"][dt] = (value(model.PowerCharge[s, u, mt]) * baseMVA_val)
+                unit_dicts["Unit_PowerDischarge"][dt] = (value(model.PowerDischarge[s, u, mt]) * baseMVA_val)
+
+            for key, values in unit_dicts.items():
+                s_dict[key][s, u] = _time_series_dict(values)
 # ===========================
 # EGRET Decorators
 # ===========================
@@ -77,17 +77,10 @@ def modify_generator(original_func):
     def wrapper(*args, **kwargs):
         yield from original_func(*args, **kwargs)  # Unpack args properly
         obj = args[0]  # Assuming the first argument holds the attributes
-        if value(obj.PHS_present) or value(obj.BESS_present):
-            yield obj.BinStorage_reg
-            yield obj.BinStorage_SP
-            yield obj.BinStorage_NSP
-            yield obj.BinStorage_SUPP
-        if value(obj.PHS_present):
-            yield obj.PHS_unit_genmode
-            yield obj.PHS_unit_pumpmode
-            yield obj.PHS_unit_genstart
-            yield obj.PHS_unit_pumpstart
-            yield obj.PHS_conv_var
+        
+        yield obj.UnitChargeMode
+        yield obj.UnitDischargeMode
+        
     return wrapper
 
 def modify_generator2(original_func):
