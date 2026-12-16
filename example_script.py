@@ -11,7 +11,7 @@ main_data_path = "Data/R0_NoLDES"
 yaml_path = "Data/R0_NoLDES/input_pcm.yaml"
 
 with open(yaml_path, "r") as f:
-        config = yaml.safe_load(f)
+    config = yaml.safe_load(f)
 
     # 2. Update parameters
     config.update({
